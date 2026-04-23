@@ -1,0 +1,72 @@
+pipeline {
+    agent any
+
+    environment {
+        GCP_PROJECT = 'cloudeagle-prod'
+        IMAGE_NAME = "gcr.io/${GCP_PROJECT}/sync-service"
+        CLUSTER_NAME = 'sync-service-cluster'
+        CLUSTER_ZONE = 'us-central1'
+    }
+
+    stages {
+        stage('Checkout & Lint') {
+            steps {
+                checkout scm
+                echo 'Skipping lint for brevity...'
+            }
+        }
+
+        stage('Unit Testing') {
+            steps {
+                // Ensure Spring Boot tests pass before continuing
+                sh './mvnw clean test'
+            }
+        }
+
+        stage('Containerization') {
+            when { branch 'main' } // Trunk-Based Development: Main merges trigger build
+            steps {
+                echo 'Building Docker container image for Spring Boot app...'
+                sh "docker build -t ${IMAGE_NAME}:${env.BUILD_ID} ."
+                sh "docker push ${IMAGE_NAME}:${env.BUILD_ID}"
+            }
+        }
+
+        stage('Deploy to QA') {
+            when { branch 'main' }
+            steps {
+                sh "gcloud container clusters get-credentials ${CLUSTER_NAME} --region ${CLUSTER_ZONE} --project ${GCP_PROJECT}"
+                // Apply Rolling Update to QA namespace
+                sh "sed -i 's/TAG/${env.BUILD_ID}/g' k8s/deployment.yaml"
+                sh "kubectl apply -f k8s/ -n qa"
+                sh "kubectl rollout status deployment/sync-service -n qa"
+            }
+        }
+
+        stage('Deploy to Staging') {
+            when { branch 'main' }
+            steps {
+                // Staging deployment
+                sh "kubectl apply -f k8s/ -n staging"
+                sh "kubectl rollout status deployment/sync-service -n staging"
+            }
+        }
+
+        stage('Approve Production Deployment') {
+            when { branch 'main' }
+            steps {
+                // Manual approval step to prevent accidental prod deployments
+                input message: 'Approve deployment to Production?', ok: 'Deploy to Prod!'
+            }
+        }
+
+        stage('Deploy to Production') {
+            when { branch 'main' }
+            steps {
+                // Production deployment (Rolling update)
+                sh "kubectl apply -f k8s/ -n prod"
+                sh "kubectl rollout status deployment/sync-service -n prod"
+            }
+        }
+    }
+}

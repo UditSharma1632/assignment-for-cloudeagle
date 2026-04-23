@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sync-service
+  labels:
+    app: sync-service
+spec:
+  replicas: 3
+  # Strategy: Rolling Update ensures zero-downtime deployments
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: sync-service
+  template:
+    metadata:
+      labels:
+        app: sync-service
+    spec:
+      containers:
+      - name: sync-service
+        image: gcr.io/cloudeagle-prod/sync-service:TAG
+        ports:
+        - containerPort: 8080
+        # Readiness/Liveness Probes prevent traffic routing to unready Pods
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        # Inject securely from GCP Secret Manager mapped as environment variables via Operator
+        env:
+        - name: MONGO_URI
+          valueFrom:
+            secretKeyRef:
+              name: mongodb-atlas-credentials
+              key: connectionString
